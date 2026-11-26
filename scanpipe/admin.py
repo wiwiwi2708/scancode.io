@@ -24,12 +24,17 @@ from django.contrib import admin
 from django.urls import reverse
 from django.utils.html import format_html
 
+from scanpipe.models import CodebaseRelation
 from scanpipe.models import CodebaseResource
 from scanpipe.models import DiscoveredDependency
+from scanpipe.models import DiscoveredLicense
 from scanpipe.models import DiscoveredPackage
 from scanpipe.models import OriginDetermination
 from scanpipe.models import OriginMatch
 from scanpipe.models import Project
+from scanpipe.models import ProjectMessage
+from scanpipe.models import Run
+from scanpipe.models import WebhookSubscription
 
 
 class ScanPipeBaseAdmin(admin.ModelAdmin):
@@ -50,6 +55,10 @@ class ProjectAdmin(ScanPipeBaseAdmin):
         "packages_link",
         "dependencies_link",
         "resources_link",
+        "licenses_link",
+        "messages_link",
+        "relations_link",
+        "runs_link",
         "is_archived",
     ]
     search_fields = ["uuid", "name"]
@@ -57,9 +66,31 @@ class ProjectAdmin(ScanPipeBaseAdmin):
     ordering = ["-created_date"]
     fieldsets = [
         ("", {"fields": ("name", "slug", "notes", "extra_data", "settings", "uuid")}),
-        ("Links", {"fields": ("packages_link", "dependencies_link", "resources_link")}),
+        (
+            "Links",
+            {
+                "fields": (
+                    "packages_link",
+                    "dependencies_link",
+                    "resources_link",
+                    "licenses_link",
+                    "messages_link",
+                    "relations_link",
+                    "runs_link",
+                )
+            },
+        ),
     ]
-    readonly_fields = ["packages_link", "dependencies_link", "resources_link", "uuid"]
+    readonly_fields = [
+        "packages_link",
+        "dependencies_link",
+        "resources_link",
+        "licenses_link",
+        "messages_link",
+        "relations_link",
+        "runs_link",
+        "uuid",
+    ]
 
     @admin.display(description="Labels")
     def label_list(self, obj):
@@ -87,6 +118,26 @@ class ProjectAdmin(ScanPipeBaseAdmin):
     def resources_link(self, obj):
         count = obj.resource_count
         return self.make_filtered_link(obj, count, "codebaseresource")
+
+    @admin.display(description="Licenses")
+    def licenses_link(self, obj):
+        count = obj.discoveredlicenses.count()
+        return self.make_filtered_link(obj, count, "discoveredlicense")
+
+    @admin.display(description="Messages", ordering="message_count")
+    def messages_link(self, obj):
+        count = obj.message_count
+        return self.make_filtered_link(obj, count, "projectmessage")
+
+    @admin.display(description="Relations", ordering="relation_count")
+    def relations_link(self, obj):
+        count = obj.relation_count
+        return self.make_filtered_link(obj, count, "codebaserelation")
+
+    @admin.display(description="Runs")
+    def runs_link(self, obj):
+        count = obj.runs.count()
+        return self.make_filtered_link(obj, count, "run")
 
 
 class CodebaseResourceAdmin(ScanPipeBaseAdmin):
@@ -217,6 +268,123 @@ class OriginDeterminationAdmin(ScanPipeBaseAdmin):
         return False
 
 
+class DiscoveredLicenseAdmin(ScanPipeBaseAdmin):
+    list_display = [
+        "identifier",
+        "license_expression",
+        "detection_count",
+        "from_package",
+        "is_license_clue",
+        "needs_review",
+        "compliance_alert",
+        "project",
+    ]
+    search_fields = [
+        "identifier",
+        "license_expression",
+        "license_expression_spdx",
+    ]
+    list_filter = [
+        "project",
+        "from_package",
+        "is_license_clue",
+        "needs_review",
+        "compliance_alert",
+    ]
+    ordering = ["project", "-detection_count", "identifier"]
+
+
+class ProjectMessageAdmin(ScanPipeBaseAdmin):
+    list_display = [
+        "severity",
+        "model",
+        "description",
+        "created_date",
+        "project",
+    ]
+    search_fields = [
+        "uuid",
+        "description",
+        "model",
+    ]
+    list_filter = ["project", "severity", "model"]
+    ordering = ["project", "-created_date"]
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+class CodebaseRelationAdmin(ScanPipeBaseAdmin):
+    list_display = [
+        "from_resource",
+        "to_resource",
+        "map_type",
+        "project",
+    ]
+    search_fields = [
+        "uuid",
+        "from_resource__path",
+        "to_resource__path",
+        "map_type",
+    ]
+    list_filter = ["project", "map_type"]
+    list_select_related = ["from_resource", "to_resource", "project"]
+    ordering = ["project", "from_resource__path", "to_resource__path"]
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+class RunAdmin(ScanPipeBaseAdmin):
+    list_display = [
+        "pipeline_name",
+        "created_date",
+        "task_start_date",
+        "task_end_date",
+        "task_exitcode",
+        "scancodeio_version",
+        "project",
+    ]
+    search_fields = [
+        "uuid",
+        "pipeline_name",
+        "description",
+    ]
+    list_filter = ["project", "pipeline_name", "task_exitcode"]
+    ordering = ["project", "-created_date"]
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+class WebhookSubscriptionAdmin(ScanPipeBaseAdmin):
+    list_display = [
+        "uuid",
+        "target_url",
+        "is_active",
+        "trigger_on_each_run",
+        "include_summary",
+        "include_results",
+        "created_date",
+        "project",
+    ]
+    search_fields = [
+        "uuid",
+        "target_url",
+    ]
+    list_filter = ["project", "is_active", "trigger_on_each_run"]
+    ordering = ["project", "-created_date"]
+
+
 class ScanCodeIOAdminSite(admin.AdminSite):
     site_header = "ScanCode.io administration"
     site_title = "ScanCode.io administration"
@@ -227,5 +395,10 @@ admin_site.register(Project, ProjectAdmin)
 admin_site.register(CodebaseResource, CodebaseResourceAdmin)
 admin_site.register(DiscoveredPackage, DiscoveredPackageAdmin)
 admin_site.register(DiscoveredDependency, DiscoveredDependencyAdmin)
+admin_site.register(DiscoveredLicense, DiscoveredLicenseAdmin)
+admin_site.register(ProjectMessage, ProjectMessageAdmin)
+admin_site.register(CodebaseRelation, CodebaseRelationAdmin)
+admin_site.register(Run, RunAdmin)
+admin_site.register(WebhookSubscription, WebhookSubscriptionAdmin)
 admin_site.register(OriginMatch, OriginMatchAdmin)
 admin_site.register(OriginDetermination, OriginDeterminationAdmin)

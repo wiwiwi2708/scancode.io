@@ -32,9 +32,13 @@ from django.urls import clear_url_caches
 from django.urls import reverse
 from django.urls.exceptions import NoReverseMatch
 
+from scanpipe.admin import ProjectAdmin
+from scanpipe.admin import admin_site
+from scanpipe.models import CodebaseRelation
 from scanpipe.models import OriginMatch
 from scanpipe.models import Project
 from scanpipe.tests import make_dependency
+from scanpipe.tests import make_message
 from scanpipe.tests import make_package
 from scanpipe.tests import make_resource_file
 
@@ -108,3 +112,55 @@ class ScanPipeAdminTest(TestCase):
             self.assertIsNone(package.get_admin_url())
             self.assertIsNone(dependency.get_admin_url())
             self.assertIsNone(origin_match.get_admin_url())
+
+    def test_scanpipe_admin_changelist_urls(self):
+        self.assertEqual(
+            "/admin/scanpipe/discoveredlicense/",
+            reverse("admin:scanpipe_discoveredlicense_changelist"),
+        )
+        self.assertEqual(
+            "/admin/scanpipe/projectmessage/",
+            reverse("admin:scanpipe_projectmessage_changelist"),
+        )
+        self.assertEqual(
+            "/admin/scanpipe/codebaserelation/",
+            reverse("admin:scanpipe_codebaserelation_changelist"),
+        )
+        self.assertEqual(
+            "/admin/scanpipe/run/",
+            reverse("admin:scanpipe_run_changelist"),
+        )
+        self.assertEqual(
+            "/admin/scanpipe/webhooksubscription/",
+            reverse("admin:scanpipe_webhooksubscription_changelist"),
+        )
+
+    def test_scanpipe_admin_project_links(self):
+        resource1 = make_resource_file(self.project1, "file1.py")
+        resource2 = make_resource_file(self.project1, "file2.py")
+        CodebaseRelation.objects.create(
+            project=self.project1,
+            from_resource=resource1,
+            to_resource=resource2,
+            map_type="java_to_class",
+        )
+        make_message(self.project1, description="Test error")
+        self.project1.add_pipeline("do_nothing")
+
+        project_admin = ProjectAdmin(Project, admin_site)
+
+        licenses_link = project_admin.licenses_link(self.project1)
+        self.assertIn("discoveredlicense", licenses_link)
+        self.assertIn(str(self.project1.uuid), licenses_link)
+
+        messages_link = project_admin.messages_link(self.project1)
+        self.assertIn("projectmessage", messages_link)
+        self.assertIn(str(self.project1.uuid), messages_link)
+
+        relations_link = project_admin.relations_link(self.project1)
+        self.assertIn("codebaserelation", relations_link)
+        self.assertIn(str(self.project1.uuid), relations_link)
+
+        runs_link = project_admin.runs_link(self.project1)
+        self.assertIn("run", runs_link)
+        self.assertIn(str(self.project1.uuid), runs_link)
