@@ -19,6 +19,10 @@ JSON format).
 When uploading through the Web UI, navigate to your project and use the upload
 interface in the "Inputs" panel.
 
+.. note::
+    Folders cannot be uploaded: compress them into an archive, such as ``.zip`` or
+    ``.tar.gz``, before uploading.
+
 For REST API uploads, refer to the :ref:`rest_api` documentation for endpoint details.
 
 .. _inputs_download_url:
@@ -204,9 +208,14 @@ Git Repository
 You can provide a **Git repository URL** as project input. The repository will be cloned
 (with only the latest commit history) at the start of pipeline execution.
 
-Example::
+Examples::
 
     https://github.com/aboutcode-org/scancode.io.git
+    https://gitlab.com/libeigen/eigen
+
+A URL ending with ``.git`` is cloned from any host. The home URL of a GitHub or GitLab
+repository, such as ``https://gitlab.com/libeigen/eigen``, is also cloned. For a
+GitLab project in a subgroup, use the URL ending with ``.git``.
 
 .. note::
     Use an ``https://`` URL. The redirects are not followed, so an ``http://`` URL

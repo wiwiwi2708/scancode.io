@@ -85,6 +85,31 @@ class ScanPipeFetchPipesTest(TestCase):
         expected = "Unencrypted git:// URLs are not supported. Use https:// instead."
         self.assertEqual(expected, str(cm.exception))
 
+    def test_scanpipe_pipes_fetch_get_fetcher_git_repository_home_url(self):
+        home_urls = [
+            "https://github.com/aboutcode-org/scancode.io",
+            "https://github.com/aboutcode-org/scancode.io/",
+            "https://www.github.com/aboutcode-org/scancode.io",
+            "https://gitlab.com/libeigen/eigen",
+            "https://GitLab.com/libeigen/eigen",
+        ]
+        for url in home_urls:
+            self.assertEqual(fetch.fetch_git_repo, fetch.get_fetcher(url), url)
+
+        not_home_urls = [
+            "http://github.com/aboutcode-org/scancode.io",
+            "https://github.com/aboutcode-org",
+            "https://github.com/aboutcode-org/scancode.io/archive/v1.0.tar.gz",
+            "https://github.com/aboutcode-org/scancode.io/tree/main",
+            "https://github.com/aboutcode-org/scancode.io?tab=readme",
+            "https://github.com/aboutcode-org/scancode.io#readme",
+            "https://gitlab.com/libeigen/eigen/-/archive/3.4.0/eigen-3.4.0.tar.gz",
+            "https://github.com.example.org/aboutcode-org/scancode.io",
+            "https://example.org/aboutcode-org/scancode.io",
+        ]
+        for url in not_home_urls:
+            self.assertEqual(fetch.fetch_http, fetch.get_fetcher(url), url)
+
     def test_scanpipe_pipes_fetch_get_fetcher_refuses_unsupported_git_urls(self):
         unsupported_git_urls = [
             "/srv/repository/.git",
@@ -196,6 +221,60 @@ class ScanPipeFetchPipesTest(TestCase):
         downloaded_file = fetch.fetch_package_url(package_url, to=project.tmp_path)
         self.assertEqual(project.tmp_path, downloaded_file.directory)
         self.assertTrue(Path(project.tmp_path, "Django-5.2.tar.gz").exists())
+
+    def test_scanpipe_pipes_fetch_get_api_link(self):
+        api_url = "https://vulnerablecode.example/api/v3"
+        link_url = "http://vulnerablecode:8000/api/v3/packages/1/advisories?page=3"
+        expected = f"{api_url}/packages/1/advisories?page=3"
+        self.assertEqual(expected, fetch.get_api_link(link_url, api_url))
+
+        link_url = "https://attacker.example/api/v3/packages?page=2"
+        expected = f"{api_url}/packages?page=2"
+        self.assertEqual(expected, fetch.get_api_link(link_url, api_url))
+
+        proxied_api_url = "https://proxy.example/vulnerablecode/api/v3"
+        link_url = "http://vulnerablecode:8000/api/v3/packages?page=2"
+        expected = f"{proxied_api_url}/packages?page=2"
+        self.assertEqual(expected, fetch.get_api_link(link_url, proxied_api_url))
+
+    def test_scanpipe_pipes_fetch_get_api_link_outside_of_the_api(self):
+        api_url = "https://proxy.example/vulnerablecode/api/v3"
+        outside_link_urls = [
+            "http://vulnerablecode/api/v3/../../../purldb/api/collect/",
+            "http://vulnerablecode/api/v3/%2e%2e/%2E%2E/purldb/api/",
+            "http://vulnerablecode/api/v3/./packages",
+            "http://vulnerablecode/purldb/api/packages/",
+            "http://vulnerablecode/",
+        ]
+        for link_url in outside_link_urls:
+            expected = f"Link outside of the service API: {link_url}"
+            with self.assertRaisesMessage(ValueError, expected):
+                fetch.get_api_link(link_url, api_url)
+
+    def test_scanpipe_pipes_fetch_is_under_path(self):
+        self.assertTrue(fetch.is_under_path("/api/v3", "/api/v3"))
+        self.assertTrue(fetch.is_under_path("/api/v3/packages", "/api/v3/"))
+        self.assertTrue(fetch.is_under_path("/packages", ""))
+        self.assertFalse(fetch.is_under_path("/api/v3x", "/api/v3"))
+        self.assertFalse(fetch.is_under_path("/api", "/api/v3"))
+
+    def test_scanpipe_pipes_fetch_get_api_link_path(self):
+        api_path = "/vulnerablecode/api/v3"
+        cases = [
+            ("/vulnerablecode/api/v3/packages", "/vulnerablecode/api/v3/packages"),
+            ("/api/v3/packages", "/vulnerablecode/api/v3/packages"),
+            ("/api/v3", "/vulnerablecode/api/v3"),
+            ("/v3/packages", "/vulnerablecode/api/v3/packages"),
+            ("/other/packages", "/other/packages"),
+            ("/api/v3x/packages", "/api/v3x/packages"),
+        ]
+        for link_path, expected in cases:
+            api_link_path = fetch.get_api_link_path(link_path, api_path)
+            self.assertEqual(expected, api_link_path, link_path)
+
+        api_link_path = fetch.get_api_link_path("/api/packages/", "/api/")
+        self.assertEqual("/api/packages/", api_link_path)
+        self.assertEqual("/packages", fetch.get_api_link_path("/packages", ""))
 
     @mock.patch("fetchcode.pypi.fetch_json_response")
     def test_scanpipe_pipes_fetch_get_pypi_download_url(self, mock_fetch_json):
@@ -475,6 +554,19 @@ class ScanPipeFetchPipesTest(TestCase):
         self.assertEqual("", download.size)
         self.assertEqual("", download.sha1)
         self.assertEqual("", download.md5)
+
+    @mock.patch("scanpipe.pipes.fetch.is_safe_url", return_value=True)
+    @mock.patch("git.repo.base.Repo.clone_from")
+    def test_scanpipe_pipes_fetch_git_repo_home_url(
+        self, mock_clone_from, mock_is_safe_url
+    ):
+        url = "https://gitlab.com/libeigen/eigen/"
+        download = fetch.fetch_git_repo(url)
+
+        clone_url = mock_clone_from.call_args.kwargs["url"]
+        self.assertEqual("https://gitlab.com/libeigen/eigen.git", clone_url)
+        self.assertEqual("https://gitlab.com/libeigen/eigen", download.uri)
+        self.assertEqual("eigen", download.filename)
 
     @mock.patch("scanpipe.pipes.fetch.is_safe_url", return_value=False)
     @mock.patch("git.repo.base.Repo.clone_from")

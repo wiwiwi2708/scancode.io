@@ -34,6 +34,8 @@ from pathlib import Path
 from urllib.parse import unquote
 from urllib.parse import urljoin
 from urllib.parse import urlparse
+from urllib.parse import urlsplit
+from urllib.parse import urlunsplit
 
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
@@ -283,6 +285,54 @@ class NoCredentialsAuth(request_auth.AuthBase):
 
     def __call__(self, prepared_request):
         return prepared_request
+
+
+def is_under_path(path, base_path):
+    """Return True if the `path` is the `base_path` or one of its sub-paths."""
+    base_path = base_path.rstrip("/")
+    return path == base_path or path.startswith(f"{base_path}/")
+
+
+def get_api_link_path(link_path, api_path):
+    """
+    Return the `link_path` under the `api_path`, with the path prefix that a proxy
+    in front of the service adds, such as "/vulnerablecode" in the
+    "/vulnerablecode/api/v3" `api_path`: the service builds its links without it.
+    """
+    api_path = api_path.rstrip("/")
+    service_path = api_path
+    while service_path:
+        if is_under_path(link_path, service_path):
+            proxy_path_prefix = api_path.removesuffix(service_path)
+            return f"{proxy_path_prefix}{link_path}"
+        _, _, remaining_path = service_path.lstrip("/").partition("/")
+        service_path = f"/{remaining_path}" if remaining_path else ""
+    return link_path
+
+
+def get_api_link(link_url, api_url):
+    """
+    Return the path and query of the `link_url` returned by a service on the
+    scheme, host, and path prefix of the configured `api_url`.
+    The services build their links from the request host and scheme, which depend
+    on the proxy in front of them. The credentials of a service session are only
+    sent to its configured API, never to a URL taken from a response: a link
+    outside of the API raises a ValueError.
+    """
+    link_parts = urlsplit(link_url)
+    api_parts = urlsplit(api_url)
+    link_path = get_api_link_path(link_parts.path, api_parts.path)
+
+    # The dot segments are resolved when the request is sent, and could reach
+    # another application served on the same host.
+    path_segments = unquote(link_path).split("/")
+    has_dot_segment = any(segment in (".", "..") for segment in path_segments)
+    if has_dot_segment or not is_under_path(link_path, api_parts.path):
+        raise ValueError(f"Link outside of the service API: {link_url}")
+
+    return urlunsplit(
+        (api_parts.scheme, api_parts.netloc, link_path, link_parts.query, "")
+    )
 
 
 def get_request_session(uri, include_credentials=True):
@@ -653,7 +703,10 @@ def fetch_git_repo(url, to=None):
     filename = url.split("/")[-1]
     to_path = Path(download_directory) / filename
 
-    git.Repo.clone_from(url=url, to_path=to_path, depth=1, env=git_env)
+    # GitLab redirects a clone URL without the ".git" suffix, and the redirects are
+    # not followed.
+    clone_url = url if url.endswith(".git") else f"{url}.git"
+    git.Repo.clone_from(url=clone_url, to_path=to_path, depth=1, env=git_env)
 
     return Download(
         uri=url,
@@ -702,6 +755,26 @@ def fetch_package_url(url, to=None):
     raise ValueError(f"Could not resolve a download URL for {url}.")
 
 
+# The hosts where the home URL of a repository, without the ".git" suffix, is cloned.
+GIT_REPOSITORY_HOSTS = ("github.com", "www.github.com", "gitlab.com", "www.gitlab.com")
+
+
+def is_git_repository_home_url(url):
+    """
+    Return True if ``url`` is the home URL of a GitHub or GitLab repository, such as
+    https://gitlab.com/libeigen/eigen
+    """
+    parsed_url = urlparse(url.rstrip("/"))
+    path_segments = parsed_url.path.strip("/").split("/")
+    return (
+        parsed_url.scheme == "https"
+        and parsed_url.hostname in GIT_REPOSITORY_HOSTS
+        and not parsed_url.query
+        and not parsed_url.fragment
+        and len(path_segments) == 2
+    )
+
+
 SCHEME_TO_FETCHER_MAPPING = {
     "http": fetch_http,
     "https": fetch_http,
@@ -725,6 +798,9 @@ def get_fetcher(url):
         # the server, so only the HTTP URLs are cloned.
         if not url.startswith(("http://", "https://")):
             raise ValueError("Only http:// and https:// Git URLs are supported.")
+        return fetch_git_repo
+
+    if is_git_repository_home_url(url):
         return fetch_git_repo
 
     if url.startswith("pkg:"):
