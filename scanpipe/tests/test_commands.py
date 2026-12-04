@@ -842,6 +842,16 @@ class ScanPipeManagementCommandTest(TestCase):
 
         out = StringIO()
         options = ["--project", project.name, "--no-color"]
+        options.extend(["--format", "json:1.0"])
+        message = (
+            'The ":" version syntax is only supported for the cyclonedx and '
+            "spdx formats."
+        )
+        with self.assertRaisesMessage(CommandError, message):
+            call_command("output", *options, stdout=out)
+
+        out = StringIO()
+        options = ["--project", project.name, "--no-color"]
         options.extend(["--format", "json", "--print"])
         call_command("output", *options, stdout=out)
         out_value = out.getvalue().strip()
@@ -902,6 +912,19 @@ class ScanPipeManagementCommandTest(TestCase):
 
         self.assertFalse(Project.objects.filter(name="my_project").exists())
         self.assertFalse(work_path.exists())
+
+    def test_scanpipe_management_command_delete_project_run_in_progress(self):
+        project = make_project(name="my_project")
+        run = project.add_pipeline("analyze_docker_image")
+        run.set_task_started(task_id=1)
+
+        options = ["--project", project.name, "--no-color", "--no-input"]
+        expected_error = (
+            "Cannot execute this action until all associated pipeline runs are "
+            "completed."
+        )
+        with self.assertRaisesMessage(CommandError, expected_error):
+            call_command("delete-project", *options)
 
     def test_scanpipe_management_command_archive_project(self):
         project = make_project(name="my_project")
@@ -1050,6 +1073,55 @@ class ScanPipeManagementCommandTest(TestCase):
         expected = "1 projects would be deleted:\n- project3"
         self.assertEqual(expected, out_value)
 
+    def test_scanpipe_management_command_flush_projects_skips_active_runs(self):
+        running = make_project("running")
+        run = running.add_pipeline("analyze_docker_image")
+        run.set_task_started(task_id=run.pk)
+        running.add_pipeline("analyze_docker_image").set_task_queued()
+        queued = make_project("queued")
+        queued.add_pipeline("analyze_docker_image").set_task_queued()
+        eligible = make_project("eligible")
+
+        warnings = (
+            "Skipping queued: queued or running pipeline\n"
+            "Skipping running: queued or running pipeline\n"
+        )
+        out = StringIO()
+        call_command("flush-projects", "--no-color", "--dry-run", stdout=out)
+        expected = warnings + "1 projects would be deleted:\n- eligible"
+        self.assertEqual(expected, out.getvalue().strip())
+        self.assertTrue(Project.objects.filter(pk=eligible.pk).exists())
+
+        out = StringIO()
+        with mock.patch("builtins.input", return_value="yes") as confirm:
+            call_command("flush-projects", "--no-color", stdout=out)
+        confirm.assert_called_once()
+        self.assertIn(
+            "You have requested the deletion of 1 project.\n", confirm.call_args.args[0]
+        )
+        expected = warnings + "1 project and its related data have been removed."
+        self.assertEqual(expected, out.getvalue().strip())
+        self.assertCountEqual(Project.objects.all(), [running, queued])
+
+    def test_scanpipe_management_command_flush_projects_skips_newly_queued_run(self):
+        eligible = make_project("eligible")
+        make_project("to_delete")
+
+        def queue_during_confirm(_prompt):
+            eligible.add_pipeline("analyze_docker_image").set_task_queued()
+            return "yes"
+
+        out = StringIO()
+        with mock.patch("builtins.input", side_effect=queue_during_confirm) as confirm:
+            call_command("flush-projects", "--no-color", stdout=out)
+        confirm.assert_called_once()
+        expected = (
+            "Skipping eligible: queued or running pipeline\n"
+            "1 project and its related data have been removed."
+        )
+        self.assertEqual(expected, out.getvalue().strip())
+        self.assertEqual([eligible], list(Project.objects.all()))
+
     def test_scanpipe_management_command_create_user(self):
         out = StringIO()
 
@@ -1145,6 +1217,28 @@ class ScanPipeManagementCommandTest(TestCase):
 
         self.assertEqual("do_nothing", runs[1]["pipeline_name"])
         self.assertEqual(["Group1", "Group2"], runs[1]["selected_groups"])
+
+    def test_scanpipe_management_command_run_format(self):
+        input_location = self.data / "codebase"
+
+        for output_format in ["xlsx", "csv", "WRONG", "xlsx:1.0"]:
+            options = ["inspect_packages", input_location, "--format", output_format]
+            expected = (
+                f"argument --format: invalid choice: '{output_format}' "
+                "(choose from json, attribution, spdx, cyclonedx, ort-package-list)"
+            )
+            with self.assertRaisesMessage(CommandError, expected):
+                call_command("run", *options)
+        self.assertFalse(Project.objects.exists())
+
+        out = StringIO()
+        options = ["inspect_packages", input_location, "--format", "cyclonedx:1.5"]
+        with redirect_stdout(out):
+            call_command("run", *options)
+
+        bom_data = json.loads(out.getvalue())
+        self.assertEqual("CycloneDX", bom_data["bomFormat"])
+        self.assertEqual("1.5", bom_data["specVersion"])
 
     @mock.patch("scanpipe.pipelines.Pipeline.execute")
     def test_scanpipe_management_command_run_later_pipeline_failure(self, mock_execute):
